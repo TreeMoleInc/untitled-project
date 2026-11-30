@@ -2,15 +2,21 @@
   "use strict";
 
   // ---------- small helpers ----------
-  const KEY = "app.v1";
+  const KEY = "app.v2";
+  const OLD_KEYS = ["app.v1", "habits.v1"]; // data from before the redesign; removed on start
   const PALETTE = ["#f4b6c2", "#b8d8f0", "#c5e3c0", "#f5dcaa", "#d4c4ee", "#f6c9ae", "#b5e0dc", "#e6c7e0"];
   const uid = () => Math.random().toString(36).slice(2, 9);
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
   function h(tag, props, ...kids) {
-    const el = document.createElement(tag);
+    return fill(document.createElement(tag), props, kids);
+  }
+  function svg(tag, props, ...kids) {
+    return fill(document.createElementNS("http://www.w3.org/2000/svg", tag), props, kids);
+  }
+  function fill(el, props, kids) {
     for (const [k, v] of Object.entries(props || {})) {
-      if (k === "class") el.className = v;
+      if (k === "class") el.setAttribute("class", v);
       else if (k === "value") continue;
       else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
       else if (v === true) el.setAttribute(k, "");
@@ -30,9 +36,12 @@
   const addDays = (k, n) => { const d = parseKey(k); d.setDate(d.getDate() + n); return dateKey(d); };
   const todayKey = () => dateKey(new Date());
   const weekStart = (k) => { const d = parseKey(k); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return dateKey(d); };
+  const monthStart = (k) => k.slice(0, 8) + "01";
+  const monthEnd = (k) => { const d = parseKey(k); return dateKey(new Date(d.getFullYear(), d.getMonth() + 1, 0)); };
   const fmt = (k, opts) => parseKey(k).toLocaleDateString(undefined, opts);
 
   // ---------- data ----------
+  // state = { goals: [{ id, name, color, strategies, habits: [...] }], log, edited, checkin }
   const defaultOptions = () => [
     { id: "did", label: "Did", level: "full" },
     { id: "kinda", label: "Kinda", level: "partial" },
@@ -41,100 +50,95 @@
   let state = load();
   function load() {
     try {
+      OLD_KEYS.forEach((k) => localStorage.removeItem(k));
       const s = JSON.parse(localStorage.getItem(KEY));
-      if (s && Array.isArray(s.habits)) return fromSaved(s);
+      if (s && Array.isArray(s.goals)) return fromSaved(s);
     } catch (e) { /* fall through to a blank start */ }
     return fromSaved({});
   }
   function fromSaved(s) {
-    return { habits: s.habits || [], log: s.log || {}, checkin: Object.assign({ on: false, time: "20:00" }, s.checkin) };
+    return { goals: s.goals || [], log: s.log || {}, edited: s.edited || {}, checkin: Object.assign({ on: false, time: "20:00" }, s.checkin) };
   }
   function save() {
     try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { alertSheet("Could not save. Is the phone's storage full?"); }
     scheduleSync();
   }
 
-  const slotsFor = (sub) => (sub.freq === "day" ? sub.n : 1);
-  const optOf = (sub, id) => {
+  const allHabits = () => state.goals.flatMap((g) => g.habits);
+  const slotsFor = (habit) => (habit.freq === "day" ? habit.n : 1);
+  const optOf = (habit, id) => {
     if (!id) return null;
-    return sub.options.find((o) => o.id === id) || { id, label: "Done", level: "partial" };
+    return habit.options.find((o) => o.id === id) || { id, label: "Done", level: "partial" };
   };
-  const entryOf = (date, sub) => (state.log[date] && state.log[date][sub.id]) || null;
-  const marksOf = (date, sub) => (entryOf(date, sub) ? entryOf(date, sub).m : []);
+  const entryOf = (date, habit) => (state.log[date] && state.log[date][habit.id]) || null;
+  const marksOf = (date, habit) => (entryOf(date, habit) ? entryOf(date, habit).m : []);
 
-  function editEntry(date, sub, fn) {
+  function editEntry(date, habit, fn) {
+    const snapshot = () => { const e = entryOf(date, habit); return JSON.stringify([e ? e.m.filter(Boolean) : [], e ? e.note : ""]); };
+    const before = snapshot();
     const day = (state.log[date] = state.log[date] || {});
-    const e = (day[sub.id] = day[sub.id] || { m: [], note: "" });
+    const e = (day[habit.id] = day[habit.id] || { m: [], note: "" });
     fn(e);
-    if (!e.m.some(Boolean) && !e.note) delete day[sub.id];
+    if (!e.m.some(Boolean) && !e.note) delete day[habit.id];
     if (!Object.keys(day).length) delete state.log[date];
+    // anything changed after the day was over leaves a mark on that day
+    if (date < todayKey() && snapshot() !== before) state.edited[date] = true;
     save();
   }
 
-  function forgetSubLog(ids) {
+  function forgetLog(ids) {
     for (const d of Object.keys(state.log)) {
       ids.forEach((id) => delete state.log[d][id]);
       if (!Object.keys(state.log[d]).length) delete state.log[d];
     }
   }
 
-  function weekCount(sub, date) {
-    const start = weekStart(date);
-    let n = 0;
-    for (let i = 0; i < 7; i++) n += marksOf(addDays(start, i), sub).filter(Boolean).length;
-    return n;
-  }
-
-  function freqText(sub) {
-    if (sub.freq === "day") return sub.n === 1 ? "Daily" : `${sub.n}× a day`;
-    return sub.n === 1 ? "Once a week" : `${sub.n}× a week`;
+  function freqText(habit) {
+    if (habit.freq === "day") return habit.n === 1 ? "Daily" : `${habit.n}× a day`;
+    return habit.n === 1 ? "Once a week" : `${habit.n}× a week`;
   }
 
   // the day anything was first tracked
   function earliestStart() {
     let first = todayKey();
-    for (const hb of state.habits) for (const s of hb.subs) if (s.created && s.created < first) first = s.created;
+    for (const x of allHabits()) if (x.created && x.created < first) first = x.created;
     return first;
   }
 
-  const dailySubs = (habit) => habit.subs.filter((s) => s.freq === "day");
-  const weeklySubs = (habit) => habit.subs.filter((s) => s.freq === "week");
-
-  // One daily sub-goal on one day: "full" | "partial" | "empty" | "na" (not started yet)
-  function subDay(s, date) {
-    if (date < s.created) return "na";
-    const marks = marksOf(date, s);
-    let full = 0, any = 0;
-    for (let i = 0; i < s.n; i++) {
-      const o = optOf(s, marks[i]);
-      if (o) { any++; if (o.level === "full") full++; }
-    }
-    if (full === s.n) return "full";
-    return any ? "partial" : "empty";
-  }
-
-  // A weekly sub-goal's ticks for the week starting `ws`: best ones first, so extra ticks still count.
-  function weekTicks(s, ws) {
+  // One daily habit on one day: its filled ticks (best first) and "full" | "partial" | "empty" | "na"
+  function dayTicks(habit, date) {
+    const marks = marksOf(date, habit);
     const ticks = [];
-    for (let i = 0; i < 7; i++) for (const id of marksOf(addDays(ws, i), s)) { const o = optOf(s, id); if (o) ticks.push(o); }
+    for (let i = 0; i < habit.n; i++) { const o = optOf(habit, marks[i]); if (o) ticks.push(o); }
     return ticks.sort((a, b) => (b.level === "full") - (a.level === "full"));
   }
-  // One status per required time, e.g. 3× a week -> ["full", "partial", "empty"]
-  function weekBoxes(s, ws) {
-    const ticks = weekTicks(s, ws);
-    return Array.from({ length: s.n }, (_, i) => (ticks[i] ? (ticks[i].level === "full" ? "full" : "partial") : "empty"));
+  function dayStatus(habit, date) {
+    if (date < habit.created) return "na";
+    const ticks = dayTicks(habit, date);
+    if (ticks.filter((t) => t.level === "full").length === habit.n) return "full";
+    return ticks.length ? "partial" : "empty";
   }
 
-  // Days in a row every daily sub-goal was fully done (unfinished today doesn't break it).
-  // Habits with only weekly sub-goals count weeks instead. Returns { n, unit }.
-  function streak(habit) {
+  // A weekly habit's ticks for the week starting `ws`: best ones first, so extra ticks still count.
+  function weekTicks(habit, ws) {
+    const ticks = [];
+    for (let i = 0; i < 7; i++) for (const id of marksOf(addDays(ws, i), habit)) { const o = optOf(habit, id); if (o) ticks.push(o); }
+    return ticks.sort((a, b) => (b.level === "full") - (a.level === "full"));
+  }
+  // One status per required time, e.g. 3× ... -> ["full", "partial", "empty"]
+  const boxes = (ticks, n) => Array.from({ length: n }, (_, i) => (ticks[i] ? (ticks[i].level === "full" ? "full" : "partial") : "empty"));
+
+  // Days in a row every daily habit in a goal was fully done (unfinished today doesn't break it).
+  // Goals with only weekly habits count weeks instead. Returns { n, unit }.
+  function streak(goal) {
     const today = todayKey();
-    const daily = dailySubs(habit), weekly = weeklySubs(habit);
+    const daily = goal.habits.filter((x) => x.freq === "day");
+    const weekly = goal.habits.filter((x) => x.freq === "week");
     if (daily.length) {
-      const start = daily.map((s) => s.created).sort()[0];
+      const start = daily.map((x) => x.created).sort()[0];
       const dayFull = (k) => {
-        const due = daily.filter((s) => k >= s.created);
-        return due.length ? due.every((s) => subDay(s, k) === "full") : null;
+        const due = daily.filter((x) => k >= x.created);
+        return due.length ? due.every((x) => dayStatus(x, k) === "full") : null;
       };
       let k = today, n = 0;
       if (dayFull(k) !== true) k = addDays(k, -1);
@@ -145,10 +149,10 @@
       return { n, unit: "day" };
     }
     if (weekly.length) {
-      const start = weekStart(weekly.map((s) => s.created).sort()[0]);
+      const start = weekStart(weekly.map((x) => x.created).sort()[0]);
       const met = (ws) => {
-        const due = weekly.filter((s) => addDays(ws, 6) >= s.created);
-        return due.length ? due.every((s) => weekBoxes(s, ws).every((b) => b === "full")) : null;
+        const due = weekly.filter((x) => addDays(ws, 6) >= x.created);
+        return due.length ? due.every((x) => boxes(weekTicks(x, ws), x.n).every((b) => b === "full")) : null;
       };
       let ws = weekStart(today), n = 0;
       if (met(ws) !== true) ws = addDays(ws, -7);
@@ -162,32 +166,56 @@
   }
 
   // ---------- view state ----------
-  let tab = "habits";
+  let tab = "goals";
   let editing = false;
-  let viewDate = todayKey(); // the Habits page only ever shows today
-  let trackMode = "week";    // "week" | "month"
-  let anchor = todayKey();   // any day inside the period the tracker shows
-  let selDay = todayKey();
-  const openStrategies = new Set(); // habit ids whose strategies are expanded
+  let pastDay = null;          // a previous day being viewed on the Goals page; null = today
+  let viewDate = todayKey();   // the day the Goals page is showing
+  let anchor = todayKey();     // any day inside the month the tracker shows
+  let tableScroll = null;      // where the month table was scrolled to; null = jump to today
+  const openStrategies = new Set(); // goal ids whose strategies are expanded
 
   const app = document.getElementById("app");
 
   function render() {
-    viewDate = todayKey();
+    const today = todayKey();
+    if (pastDay && pastDay >= today) pastDay = null;
+    viewDate = pastDay || today;
     const y = window.scrollY;
+    const wrap = app.querySelector(".tablewrap");
+    const keep = wrap ? { top: wrap.scrollTop, left: wrap.scrollLeft } : null;
+    if (keep) tableScroll = keep;
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
-    app.replaceChildren(tab === "habits" ? habitsPage() : trackerPage());
+    app.replaceChildren(tab === "goals" ? goalsPage() : trackerPage());
     window.scrollTo(0, y);
+    placeTable();
+  }
+
+  // Open the month table at today's row (or where it was left).
+  function placeTable() {
+    const wrap = app.querySelector(".tablewrap");
+    if (!wrap) return;
+    if (tableScroll) { wrap.scrollTop = tableScroll.top; wrap.scrollLeft = tableScroll.left; return; }
+    const row = wrap.querySelector("tr.today");
+    if (row) wrap.scrollTop = Math.max(0, row.offsetTop - wrap.clientHeight * 0.6);
   }
 
   document.getElementById("tabs").addEventListener("click", (e) => {
     const b = e.target.closest(".tab");
     if (!b) return;
     tab = b.dataset.tab;
-    if (tab !== "habits") editing = false;
+    editing = false;
+    pastDay = null; // the tab bar always takes you to today
     window.scrollTo(0, 0);
     render();
   });
+
+  function openDay(k) {
+    pastDay = k < todayKey() ? k : null;
+    tab = "goals";
+    editing = false;
+    window.scrollTo(0, 0);
+    render();
+  }
 
   // ---------- reusable controls ----------
   function choice(opts, cur, onPick, small) {
@@ -227,28 +255,52 @@
         h("button", { class: "ghost danger", onclick: () => { close(); onYes(); } }, yesLabel)));
   }
 
-  // ---------- page 1: habits ----------
-  function habitsPage() {
+  // ---------- page 1: goals ----------
+  function goalsPage() {
     const page = h("div");
+    const past = !!pastDay;
+    const longDate = fmt(viewDate, { weekday: "long", day: "numeric", month: "long" });
+
     page.append(
       h("div", { class: "top" },
-        h("div", {}, h("h1", {}, "Habits"), editing ? null : h("div", { class: "subtitle" }, fmt(viewDate, { weekday: "long", day: "numeric", month: "long" }))),
-        h("button", { class: "ghost", onclick: () => { editing = !editing; render(); } }, editing ? "Done" : "Edit"))
+        h("div", {}, h("h1", {}, "Goals"), editing || past ? null : h("div", { class: "subtitle" }, longDate)),
+        past
+          ? h("button", { class: "ghost", onclick: () => { pastDay = null; render(); } }, "Back to today")
+          : h("button", { class: "ghost", onclick: () => { editing = !editing; render(); } }, editing ? "Done" : "Edit"))
     );
 
-    page.append(checkinRow());
-    if (editing) page.append(notificationsCard());
+    if (past) {
+      const marked = !!state.edited[viewDate];
+      page.append(h("div", { class: "pastbar" + (marked ? " edited" : "") },
+        h("div", { class: "past-date" }, longDate),
+        h("div", { class: "past-note" }, marked ? "Edited after the day" : "A previous day. Changes will be marked."),
+        marked ? h("span", { class: "corner", title: "Edited after the day" }) : null));
+    } else {
+      page.append(checkinRow());
+      if (editing) page.append(notificationsCard());
+    }
 
-    if (!state.habits.length) {
+    if (!state.goals.length) {
       page.append(h("div", { class: "empty" },
-        h("p", {}, "No habits yet."),
-        h("button", { class: "ghost", onclick: () => { editing = true; addHabit(); } }, "Add your first habit")));
+        h("p", {}, "No goals yet."),
+        h("button", { class: "ghost", onclick: () => { editing = true; addGoal(); } }, "Add your first goal")));
+      if (editing) page.append(backupBox());
       return page;
     }
 
-    state.habits.forEach((habit, hi) => page.append(editing ? habitEditCard(habit, hi) : habitCard(habit)));
+    if (editing) {
+      state.goals.forEach((goal, i) => page.append(goalEditCard(goal, i)));
+      page.append(h("button", { class: "ghost wide", onclick: addGoal }, "+ Add goal"), backupBox());
+      return page;
+    }
 
-    if (editing) page.append(h("button", { class: "ghost wide", onclick: addHabit }, "+ Add habit"), backupBox());
+    if (past) {
+      const shown = state.goals.filter((g) => g.habits.some((x) => viewDate >= x.created));
+      if (!shown.length) page.append(h("div", { class: "empty" }, "Nothing was being tracked on this day."));
+      shown.forEach((g) => page.append(goalCard(g)));
+    } else {
+      state.goals.forEach((g) => page.append(goalCard(g)));
+    }
     return page;
   }
 
@@ -257,17 +309,17 @@
     const c = state.checkin;
     if (!editing) {
       const at = new Date(`1970-01-01T${c.time}`).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-      const needsPush = c.on || state.habits.some((hb) => hb.subs.some((s) => s.remind));
+      const needsPush = c.on || allHabits().some((x) => x.remind);
       const offNote = needsPush && pushState !== "on" && pushState !== "unavailable";
       return h("div", { class: "checkin-wrap" },
         h("div", { class: "checkin" + (c.on ? "" : " off") }, c.on ? `Check-in reminder · ${at}` : "Check-in reminder · off"),
         offNote ? h("div", { class: "checkin warn" }, "Notifications are off, so reminders won't arrive. Tap Edit to turn them on.") : null);
     }
-    return h("div", { class: "card", style: "--hc:var(--accent)" },
+    return h("div", { class: "card" },
       h("div", { class: "sub stack" },
         toggle("Send me a check-in reminder", c.on, (v) => { c.on = v; save(); render(); }),
         c.on ? h("input", { type: "time", class: "plain", value: c.time, onchange: (e) => { c.time = e.target.value || "20:00"; save(); } }) : null,
-        h("p", { class: "hint" }, c.on ? "One daily nudge to open the app and tick things off." : "A single daily nudge to tick off your habits.")));
+        h("p", { class: "hint" }, "One daily nudge to open the app and tick things off.")));
   }
 
   function notificationsCard() {
@@ -279,7 +331,7 @@
       off: "Reminders only arrive once notifications are turned on for this device.",
       on: "Notifications are on for this device.",
     }[pushState];
-    return h("div", { class: "card", style: "--hc:var(--accent)" },
+    return h("div", { class: "card" },
       h("div", { class: "sub stack" },
         h("div", { class: "lbl" }, "Notifications"),
         h("p", { class: "hint" }, copy),
@@ -292,118 +344,121 @@
   const FLAME = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2s5.5 4.6 5.5 10.2A5.5 5.5 0 0 1 12 18a5.5 5.5 0 0 1-5.5-5.8c0-2 .9-3.6 2.1-4.7.1 1.6.9 2.7 2 2.9C10.3 7.6 12 2 12 2z"/><path d="M12 22a3.4 3.4 0 0 1-3.4-3.3c0-1.4 1.2-2.3 1.9-3.2.4.8 1 1.1 1.5 1.1.9-.7 1.4-1.7 1.4-2.7 1.2 1 2 2.5 2 4.1A3.4 3.4 0 0 1 12 22z" opacity=".55"/></svg>';
   const fireTier = (n) => (n >= 30 ? 5 : n >= 14 ? 4 : n >= 7 ? 3 : n >= 3 ? 2 : 1);
 
-  function habitCard(habit) {
-    const { n: run, unit } = streak(habit);
-    const open = openStrategies.has(habit.id);
-    const hasStrategies = !!(habit.strategies && habit.strategies.trim());
+  function goalCard(goal) {
+    const past = !!pastDay;
+    const { n: run, unit } = past ? { n: 0 } : streak(goal); // streaks are about now
+    const open = openStrategies.has(goal.id);
+    const hasStrategies = !!(goal.strategies && goal.strategies.trim());
     const flame = h("span", { class: "flame" });
     flame.innerHTML = FLAME;
-    const card = h("div", { class: "card", style: `--hc:${habit.color}` }, h("div", { class: "card-head" },
-      h("h2", {}, habit.name || "Untitled"),
-      hasStrategies ? h("button", { class: "strat-btn" + (open ? " open" : ""), "aria-expanded": String(open), onclick: () => { open ? openStrategies.delete(habit.id) : openStrategies.add(habit.id); render(); } }, "Strategies", h("i", {}, "▾")) : null,
+    const card = h("div", { class: "card goal", style: `--hc:${goal.color}` }, h("div", { class: "card-head" },
+      h("h2", {}, goal.name || "Untitled"),
+      hasStrategies ? h("button", { class: "strat-btn" + (open ? " open" : ""), "aria-expanded": String(open), onclick: () => { open ? openStrategies.delete(goal.id) : openStrategies.add(goal.id); render(); } }, "Strategies", h("i", {}, "▾")) : null,
       h("span", { class: "spacer" }),
       run > 0 ? h("span", { class: `streak f${fireTier(run)}`, title: `${run} ${unit}${run === 1 ? "" : "s"} in a row` }, flame, run, unit === "week" ? h("small", {}, "wk") : null) : null));
-    if (open && hasStrategies) card.append(h("div", { class: "strategies" }, habit.strategies));
-    if (!habit.subs.length) card.append(h("div", { class: "sub" }, h("div", { class: "sub-meta" }, "No sub-goals yet. Tap Edit to add one.")));
-    for (const sub of habit.subs) card.append(subRow(sub));
+    if (open && hasStrategies) card.append(h("div", { class: "strategies" }, goal.strategies));
+    const habits = past ? goal.habits.filter((x) => viewDate >= x.created) : goal.habits;
+    if (!habits.length) card.append(h("div", { class: "sub" }, h("div", { class: "sub-meta" }, "No habits yet. Tap Edit to add one.")));
+    for (const habit of habits) card.append(habitRow(habit));
     return card;
   }
 
-  function subRow(sub) {
-    const marks = marksOf(viewDate, sub);
+  function habitRow(habit) {
+    const marks = marksOf(viewDate, habit);
     const slots = h("div", { class: "slots" });
-    for (let i = 0; i < slotsFor(sub); i++) {
-      const o = optOf(sub, marks[i]);
+    for (let i = 0; i < slotsFor(habit); i++) {
+      const o = optOf(habit, marks[i]);
       slots.append(h("div", { class: "slot" },
         h("button", {
-          class: "box " + (o ? o.level : ""), "aria-label": `${sub.name}: ${o ? o.label : "not done"}`,
-          onclick: () => tapSlot(sub, i),
-        }, o ? (o.level === "full" ? "✓" : "–") : ""),
+          class: "box " + (o ? o.level : ""), "aria-label": `${habit.name}: ${o ? o.label : "not done"}`,
+          onclick: () => tapSlot(habit, i),
+        }, o ? (o.level === "full" ? "✓" : "~") : ""),
         h("div", { class: "slot-label" }, o ? o.label : "")));
     }
 
-    const meta = [freqText(sub)];
-    if (sub.freq === "week") meta.push(`${weekCount(sub, viewDate)}/${sub.n} this week`);
-    const note = (entryOf(viewDate, sub) || {}).note;
+    const meta = [freqText(habit)];
+    if (habit.freq === "week") meta.push(`${weekTicks(habit, weekStart(viewDate)).length}/${habit.n} ${pastDay ? "that" : "this"} week`);
+    const note = (entryOf(viewDate, habit) || {}).note;
 
     return h("div", { class: "sub" },
       h("div", { class: "sub-main" },
-        h("div", { class: "sub-name" }, sub.name || "Untitled"),
+        h("div", { class: "sub-name" }, habit.name || "Untitled"),
         h("div", { class: "sub-meta" }, meta.join(" · ")),
-        sub.notes && note ? h("div", { class: "sub-note" }, note) : null,
-        sub.notes ? h("button", { class: "notebtn" + (note ? " has" : ""), onclick: () => noteSheet(sub) }, note ? "Edit note" : "Add note") : null),
+        habit.notes && note ? h("div", { class: "sub-note" }, note) : null,
+        habit.notes ? h("button", { class: "notebtn" + (note ? " has" : ""), onclick: () => noteSheet(habit) }, note ? "Edit note" : "Add note") : null),
       slots);
   }
 
-  function tapSlot(sub, i) {
-    editEntry(viewDate, sub, (e) => {
-      while (e.m.length < slotsFor(sub)) e.m.push(null);
+  function tapSlot(habit, i) {
+    editEntry(viewDate, habit, (e) => {
+      while (e.m.length < slotsFor(habit)) e.m.push(null);
       const cur = e.m[i] || null;
-      if (cur == null) e.m[i] = sub.options[0].id;
+      if (cur == null) e.m[i] = habit.options[0].id;
       else {
-        const idx = sub.options.findIndex((o) => o.id === cur);
-        e.m[i] = idx + 1 < sub.options.length ? sub.options[idx + 1].id : null;
+        const idx = habit.options.findIndex((o) => o.id === cur);
+        e.m[i] = idx + 1 < habit.options.length ? habit.options[idx + 1].id : null;
       }
     });
     render();
   }
 
-  function noteSheet(sub) {
-    const e = entryOf(viewDate, sub);
+  function noteSheet(habit) {
+    const day = viewDate;
+    const e = entryOf(day, habit);
     const ta = h("textarea", { placeholder: "How did it go?", value: e ? e.note : "" });
     const close = openSheet(
-      h("h2", {}, sub.name),
-      h("div", { class: "field" }, h("label", {}, fmt(viewDate, { weekday: "long", day: "numeric", month: "long" })), ta),
+      h("h2", {}, habit.name),
+      h("div", { class: "field" }, h("label", {}, fmt(day, { weekday: "long", day: "numeric", month: "long" })), ta),
       h("div", { class: "btns" },
         h("button", { class: "ghost", onclick: () => close() }, "Cancel"),
-        h("button", { class: "ghost primary", onclick: () => { editEntry(viewDate, sub, (x) => { x.note = ta.value.trim(); }); close(); render(); } }, "Save")));
+        h("button", { class: "ghost primary", onclick: () => { editEntry(day, habit, (x) => { x.note = ta.value.trim(); }); close(); render(); } }, "Save")));
     ta.focus();
   }
 
   // ---------- page 1: edit mode ----------
-  function addHabit() {
-    state.habits.push({ id: uid(), name: "", color: PALETTE[state.habits.length % PALETTE.length], subs: [] });
+  function addGoal() {
+    state.goals.push({ id: uid(), name: "", color: PALETTE[state.goals.length % PALETTE.length], habits: [] });
     save(); render();
     const inputs = document.querySelectorAll("input.name");
     if (inputs.length) inputs[inputs.length - 1].focus();
   }
 
-  function moveHabit(i, dir) {
+  function moveGoal(i, dir) {
     const j = i + dir;
-    if (j < 0 || j >= state.habits.length) return;
-    [state.habits[i], state.habits[j]] = [state.habits[j], state.habits[i]];
+    if (j < 0 || j >= state.goals.length) return;
+    [state.goals[i], state.goals[j]] = [state.goals[j], state.goals[i]];
     save(); render();
   }
 
-  function habitEditCard(habit, hi) {
-    const card = h("div", { class: "card", style: `--hc:${habit.color}` });
+  function goalEditCard(goal, gi) {
+    const card = h("div", { class: "card goal", style: `--hc:${goal.color}` });
     card.append(h("div", { class: "card-head" },
-      h("input", { class: "name", type: "text", placeholder: "Habit name", value: habit.name, oninput: (e) => { habit.name = e.target.value; save(); } }),
-      h("button", { class: "ghost small", "aria-label": "Move up", onclick: () => moveHabit(hi, -1) }, "↑"),
-      h("button", { class: "ghost small", "aria-label": "Move down", onclick: () => moveHabit(hi, 1) }, "↓")));
+      h("input", { class: "name", type: "text", placeholder: "Goal name", value: goal.name, oninput: (e) => { goal.name = e.target.value; save(); } }),
+      h("button", { class: "ghost small", "aria-label": "Move up", onclick: () => moveGoal(gi, -1) }, "↑"),
+      h("button", { class: "ghost small", "aria-label": "Move down", onclick: () => moveGoal(gi, 1) }, "↓")));
     card.append(h("div", { class: "sub stack" },
       h("div", { class: "lbl" }, "Strategies"),
-      h("textarea", { class: "plain strat-edit", placeholder: "Ideas, rules or reminders that help you stick to this habit", value: habit.strategies || "", oninput: (e) => { habit.strategies = e.target.value; save(); } })));
-    for (const sub of habit.subs) {
+      h("textarea", { class: "plain strat-edit", placeholder: "Ideas, rules or reminders that help you stick to this goal", value: goal.strategies || "", oninput: (e) => { goal.strategies = e.target.value; save(); } })));
+    for (const habit of goal.habits) {
       card.append(h("div", { class: "sub" },
-        h("div", { class: "sub-main" }, h("div", { class: "sub-name" }, sub.name || "Untitled"), h("div", { class: "sub-meta" }, freqText(sub))),
-        h("button", { class: "ghost small", onclick: () => subSheet(habit, sub) }, "Edit")));
+        h("div", { class: "sub-main" }, h("div", { class: "sub-name" }, habit.name || "Untitled"), h("div", { class: "sub-meta" }, freqText(habit))),
+        h("button", { class: "ghost small", onclick: () => habitSheet(goal, habit) }, "Edit")));
     }
     card.append(h("div", { class: "card-foot" },
-      h("button", { class: "ghost small", onclick: () => subSheet(habit, null) }, "+ Sub-goal"),
+      h("button", { class: "ghost small", onclick: () => habitSheet(goal, null) }, "+ Habit"),
       h("button", { class: "ghost small danger", onclick: () => {
-        confirmSheet(`Delete "${habit.name || "this habit"}" and all its history?`, "Delete", () => {
-          forgetSubLog(habit.subs.map((s) => s.id));
-          state.habits = state.habits.filter((x) => x !== habit);
+        confirmSheet(`Delete "${goal.name || "this goal"}" and all its history?`, "Delete", () => {
+          forgetLog(goal.habits.map((x) => x.id));
+          state.goals = state.goals.filter((x) => x !== goal);
           save(); render();
         });
-      } }, "Delete habit")));
+      } }, "Delete goal")));
     return card;
   }
 
-  function subSheet(habit, existing) {
+  function habitSheet(goal, existing) {
     // Work on a copy so Cancel really cancels.
-    const sub = existing
+    const habit = existing
       ? JSON.parse(JSON.stringify(existing))
       : { id: uid(), name: "", freq: "day", n: 1, notes: false, remind: false, times: ["09:00"], options: defaultOptions(), created: todayKey() };
 
@@ -411,55 +466,55 @@
     const draw = () => {
       body.replaceChildren(
         h("div", { class: "field" }, h("label", {}, "Name"),
-          h("input", { type: "text", placeholder: "e.g. Take vitamins", value: sub.name, oninput: (e) => { sub.name = e.target.value; } })),
+          h("input", { type: "text", placeholder: "e.g. Take vitamins", value: habit.name, oninput: (e) => { habit.name = e.target.value; } })),
 
         h("div", { class: "field" }, h("div", { class: "lbl" }, "How often"),
           h("div", { class: "row" },
-            stepper(sub.n, 1, sub.freq === "day" ? 6 : 7, (v) => { sub.n = v; draw(); }),
+            stepper(habit.n, 1, habit.freq === "day" ? 6 : 7, (v) => { habit.n = v; draw(); }),
             h("span", {}, "per"),
-            choice([{ value: "day", label: "Day" }, { value: "week", label: "Week" }], sub.freq,
-              (v) => { sub.freq = v; sub.n = clamp(sub.n, 1, v === "day" ? 6 : 7); draw(); }))),
+            choice([{ value: "day", label: "Day" }, { value: "week", label: "Week" }], habit.freq,
+              (v) => { habit.freq = v; habit.n = clamp(habit.n, 1, v === "day" ? 6 : 7); draw(); }))),
 
         h("div", { class: "field" }, h("div", { class: "lbl" }, "Completion levels"),
-          sub.options.map((o, i) => h("div", { class: "row optrow" },
+          habit.options.map((o, i) => h("div", { class: "row optrow" },
             h("input", { type: "text", value: o.label, placeholder: "Label", oninput: (e) => { o.label = e.target.value; } }),
             choice([{ value: "full", label: "Done" }, { value: "partial", label: "Kinda" }], o.level, (v) => { o.level = v; draw(); }, true),
-            sub.options.length > 1 ? h("button", { class: "ghost small", "aria-label": "Remove", onclick: () => { sub.options.splice(i, 1); draw(); } }, "✕") : null)),
-          h("button", { class: "ghost small", onclick: () => { sub.options.push({ id: "o" + uid(), label: "", level: "partial" }); draw(); } }, "+ Add a level"),
+            habit.options.length > 1 ? h("button", { class: "ghost small", "aria-label": "Remove", onclick: () => { habit.options.splice(i, 1); draw(); } }, "✕") : null)),
+          h("button", { class: "ghost small", onclick: () => { habit.options.push({ id: "o" + uid(), label: "", level: "partial" }); draw(); } }, "+ Add a level"),
           h("p", { class: "hint" }, "Each tap moves to the next level, then back to empty (not done). Whether a level counts as Done or Kinda decides how it shows in the tracker.")),
 
         h("div", { class: "field" },
-          toggle("Let me add notes", sub.notes, (v) => { sub.notes = v; }),
-          toggle("Send me reminders", sub.remind, (v) => { sub.remind = v; draw(); }),
-          sub.remind ? [
-            sub.times.map((t, i) => h("div", { class: "row optrow" },
-              h("input", { type: "time", value: t, onchange: (e) => { sub.times[i] = e.target.value || "09:00"; } }),
-              sub.times.length > 1 ? h("button", { class: "ghost small", onclick: () => { sub.times.splice(i, 1); draw(); } }, "✕") : null)),
-            h("button", { class: "ghost small", onclick: () => { sub.times.push("18:00"); draw(); } }, "+ Add a time"),
+          toggle("Let me add notes", habit.notes, (v) => { habit.notes = v; }),
+          toggle("Send me reminders", habit.remind, (v) => { habit.remind = v; draw(); }),
+          habit.remind ? [
+            habit.times.map((t, i) => h("div", { class: "row optrow" },
+              h("input", { type: "time", value: t, onchange: (e) => { habit.times[i] = e.target.value || "09:00"; } }),
+              habit.times.length > 1 ? h("button", { class: "ghost small", onclick: () => { habit.times.splice(i, 1); draw(); } }, "✕") : null)),
+            h("button", { class: "ghost small", onclick: () => { habit.times.push("18:00"); draw(); } }, "+ Add a time"),
             h("p", { class: "hint" }, "You'll get a notification at each time, unless it's already done."),
           ] : null));
     };
     draw();
 
     const close = openSheet(
-      h("h2", {}, existing ? "Edit sub-goal" : "New sub-goal"),
+      h("h2", {}, existing ? "Edit habit" : "New habit"),
       body,
       h("div", { class: "btns" },
         h("button", { class: "ghost", onclick: () => close() }, "Cancel"),
         h("button", { class: "ghost primary", onclick: () => {
-          sub.name = sub.name.trim();
-          if (!sub.name) { alertSheet("Give it a name first."); return; }
-          sub.options.forEach((o) => { o.label = o.label.trim() || "Done"; });
-          if (existing) habit.subs[habit.subs.indexOf(existing)] = sub; else habit.subs.push(sub);
+          habit.name = habit.name.trim();
+          if (!habit.name) { alertSheet("Give it a name first."); return; }
+          habit.options.forEach((o) => { o.label = o.label.trim() || "Done"; });
+          if (existing) goal.habits[goal.habits.indexOf(existing)] = habit; else goal.habits.push(habit);
           save(); close(); render();
         } }, "Save")),
       existing ? h("button", { class: "ghost danger wide", style: "margin:12px 0 0", onclick: () => {
         confirmSheet(`Delete "${existing.name}" and its history?`, "Delete", () => {
-          habit.subs = habit.subs.filter((s) => s !== existing);
-          forgetSubLog([existing.id]);
+          goal.habits = goal.habits.filter((x) => x !== existing);
+          forgetLog([existing.id]);
           save(); close(); render();
         });
-      } }, "Delete sub-goal") : null);
+      } }, "Delete habit") : null);
   }
 
   // ---------- backup ----------
@@ -470,14 +525,14 @@
       if (!f) return;
       f.text().then((txt) => {
         let s;
-        try { s = JSON.parse(txt); if (!s || !Array.isArray(s.habits)) throw new Error("bad"); }
-        catch (err) { alertSheet("That file doesn't look like a habits backup."); return; }
+        try { s = JSON.parse(txt); if (!s || !Array.isArray(s.goals)) throw new Error("bad"); }
+        catch (err) { alertSheet("That file isn't a backup this version can read."); return; }
         confirmSheet("Replace everything in the app with this backup?", "Replace", () => { state = fromSaved(s); save(); render(); });
       });
     } });
-    return h("div", { class: "card", style: "--hc:var(--line)" },
+    return h("div", { class: "card" },
       h("div", { class: "card-head" }, h("h2", {}, "Backup")),
-      h("div", { class: "sub" }, h("div", { class: "sub-meta" }, "Your habits live only on this phone. Save a backup now and then, in case the phone is lost or reset.")),
+      h("div", { class: "sub" }, h("div", { class: "sub-meta" }, "Your data lives only on this phone. Save a backup now and then, in case the phone is lost or reset.")),
       h("div", { class: "card-foot" },
         h("button", { class: "ghost small", onclick: exportBackup }, "Save backup"),
         h("button", { class: "ghost small", onclick: () => file.click() }, "Restore backup"), file));
@@ -497,121 +552,187 @@
   // ---------- page 2: tracker ----------
   function trackerPage() {
     const page = h("div");
-    page.append(h("div", { class: "top" },
-      h("h1", {}, "Tracker"),
-      choice([{ value: "week", label: "Week" }, { value: "month", label: "Month" }], trackMode, (v) => { trackMode = v; anchor = selDay; render(); })));
+    page.append(h("div", { class: "top" }, h("h1", {}, "Tracker")));
 
-    if (!state.habits.length) {
-      page.append(h("div", { class: "empty" }, "Add some habits first, then they'll show up here."));
+    const goals = state.goals.filter((g) => g.habits.length);
+    if (!goals.length) {
+      page.append(h("div", { class: "empty" }, "Add a goal with some habits first, then they'll show up here."));
       return page;
     }
 
     const today = todayKey();
-    const first = earliestStart();
-    let label, from, to, canBack, canFwd, goBack, goFwd;
+    const from = monthStart(anchor), to = monthEnd(anchor);
+    const days = [];
+    for (let k = from; k <= to; k = addDays(k, 1)) days.push(k);
 
-    if (trackMode === "week") {
-      from = weekStart(anchor); to = addDays(from, 6);
-      const sameMonth = parseKey(from).getMonth() === parseKey(to).getMonth();
-      label = `${fmt(from, { day: "numeric", month: "short" })} – ${fmt(to, sameMonth ? { day: "numeric" } : { day: "numeric", month: "short" })}`;
-      canBack = from > weekStart(first);
-      canFwd = from < weekStart(today);
-      goBack = () => { anchor = addDays(from, -7); };
-      goFwd = () => { anchor = addDays(from, 7); };
-    } else {
-      const d = parseKey(anchor), y = d.getFullYear(), m = d.getMonth();
-      from = dateKey(new Date(y, m, 1)); to = dateKey(new Date(y, m + 1, 0));
-      label = fmt(from, { month: "long", year: "numeric" });
-      const f = parseKey(first), t = parseKey(today);
-      canBack = y * 12 + m > f.getFullYear() * 12 + f.getMonth();
-      canFwd = y * 12 + m < t.getFullYear() * 12 + t.getMonth();
-      goBack = () => { anchor = dateKey(new Date(y, m - 1, 1)); };
-      goFwd = () => { anchor = dateKey(new Date(y, m + 1, 1)); };
-    }
-    const move = (fn) => () => { fn(); const ps = trackMode === "week" ? weekStart(anchor) : dateKey(new Date(parseKey(anchor).getFullYear(), parseKey(anchor).getMonth(), 1));
-      const pe = trackMode === "week" ? addDays(ps, 6) : dateKey(new Date(parseKey(ps).getFullYear(), parseKey(ps).getMonth() + 1, 0));
-      selDay = today >= ps && today <= pe ? today : ps; render(); };
-
+    const go = (k) => () => { anchor = k; tableScroll = null; app.replaceChildren(); render(); };
     page.append(h("div", { class: "month" },
-      h("button", { class: "ghost", "aria-label": "Earlier", disabled: !canBack, onclick: move(goBack) }, "‹"),
-      h("div", { class: "label" }, label),
-      h("button", { class: "ghost", "aria-label": "Later", disabled: !canFwd, onclick: move(goFwd) }, "›")));
+      h("button", { class: "ghost", "aria-label": "Earlier", disabled: from <= monthStart(earliestStart()), onclick: go(addDays(from, -1)) }, "‹"),
+      h("div", { class: "label" }, fmt(from, { month: "long", year: "numeric" })),
+      h("button", { class: "ghost", "aria-label": "Later", disabled: to >= today, onclick: go(addDays(to, 1)) }, "›")));
 
-    const big = trackMode === "week";
-    const grid = h("div", { class: "grid" });
-    ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].forEach((d) => grid.append(h("div", { class: "dow" }, d)));
-    if (!big) {
-      const offset = (parseKey(from).getDay() + 6) % 7;
-      for (let i = 0; i < offset; i++) grid.append(h("div", { class: "day blank" }));
-    }
-    for (let k = from; k <= to; k = addDays(k, 1)) grid.append(dayCell(k, big, today));
-    page.append(grid);
-
-    page.append(h("div", { class: "legend" }, state.habits.map((hb) => h("span", { style: `--hc:${hb.color}` }, h("i"), hb.name || "Untitled"))));
-    page.append(h("div", { class: "key" }, "Solid = done · stripes = partly done · dotted outline = not done"));
-
-    const weeks = [];
-    for (let ws = weekStart(from); ws <= to; ws = addDays(ws, 7)) if (ws <= today) weeks.push(ws);
-    const weekly = weeklySection(weeks, trackMode === "month");
-    if (weekly) page.append(weekly);
-
-    page.append(dayDetail());
+    page.append(monthTable(goals, days, today));
+    page.append(h("div", { class: "key" },
+      h("span", {}, h("b", { class: "tick full" }, "✓"), " done"),
+      h("span", {}, h("b", { class: "tick partial" }, "~"), " kinda"),
+      h("span", {}, h("i", { class: "corner-key" }), " edited later"),
+      h("span", { class: "tip" }, "Tap a date to view or edit that day.")));
+    page.append(monthChart(days, today));
     return page;
   }
 
-  // Weekly goals live in their own strip: one box per required time, filled in as the week goes.
-  function weeklySection(weeks, showLabels) {
-    const box = h("div", { class: "weekly" }, h("h3", {}, "Weekly goals"));
-    let any = false;
-    for (const hb of state.habits) for (const s of weeklySubs(hb)) {
-      const rows = weeks.filter((ws) => addDays(ws, 6) >= s.created);
-      if (!rows.length) continue;
-      any = true;
-      box.append(h("div", { class: "wgoal", style: `--hc:${hb.color}` },
-        h("div", { class: "wname" }, h("i"), s.name, h("small", {}, `${hb.name || "Untitled"} · ${freqText(s)}`)),
-        rows.map((ws) => h("div", { class: "wrow" },
-          showLabels ? h("span", { class: "wlabel" }, `${fmt(ws, { day: "numeric", month: "short" })}`) : null,
-          h("div", { class: "wboxes" }, weekBoxes(s, ws).map((st) => h("span", { class: "slice fixed s-" + st }))),
-          h("span", { class: "wcount" }, `${weekTicks(s, ws).length}/${s.n}`)))));
+  // Days run downwards, habits across, grouped under their goal. Daily habits get a cell per day;
+  // weekly habits get one tall cell per week with a progress bar.
+  function monthTable(goals, days, today) {
+    const habits = goals.flatMap((g) => g.habits.map((x, i) => ({ habit: x, goal: g, first: i === 0 })));
+    const tall = habits.length > 3; // not enough width for horizontal names
+
+    const head = h("thead", {},
+      h("tr", { class: "goals" },
+        h("th", { class: "datecol", rowspan: "2" }, ""),
+        goals.map((g) => h("th", { class: "goalhead first", colspan: g.habits.length, style: `--hc:${g.color}` }, h("span", {}, g.name || "Untitled")))),
+      h("tr", { class: "habits" },
+        habits.map(({ habit, goal, first }) => h("th", { class: "habithead" + (first ? " first" : "") + (tall ? " tall" : ""), style: `--hc:${goal.color}` }, h("span", {}, habit.name || "Untitled")))));
+
+    const body = h("tbody");
+    days.forEach((k, row) => {
+      const edited = !!state.edited[k];
+      const monday = weekStart(k) === k;
+      const tr = h("tr", { class: (k === today ? "today " : "") + (monday ? "monday" : "") },
+        h("th", { class: "datecol", scope: "row" },
+          h("button", {
+            class: "datebtn", disabled: k > today,
+            "aria-label": `${fmt(k, { weekday: "long", day: "numeric", month: "long" })}${edited ? ", edited later" : ""}`,
+            onclick: () => openDay(k),
+          }, h("small", {}, fmt(k, { weekday: "short" })), h("span", {}, parseKey(k).getDate())),
+          edited ? h("span", { class: "corner" }) : null));
+
+      for (const { habit, first } of habits) {
+        const edge = first ? " first" : "";
+        if (habit.freq === "day") {
+          tr.append(dayCell(habit, k, today, edge));
+        } else {
+          const ws = weekStart(k);
+          if (row !== 0 && ws !== k) continue; // covered by the tall cell above
+          const lastOfWeek = addDays(ws, 6);
+          const end = lastOfWeek < days[days.length - 1] ? lastOfWeek : days[days.length - 1];
+          const span = Math.round((parseKey(end) - parseKey(k)) / 86400000) + 1;
+          tr.append(weekCell(habit, ws, span, today, edge));
+        }
+      }
+      body.append(tr);
+    });
+
+    return h("div", { class: "tablewrap" }, h("table", { class: "log" }, head, body));
+  }
+
+  function progress(statuses, direction) {
+    return h("div", { class: "prog " + direction }, statuses.map((s) => h("i", { class: "seg-" + s })));
+  }
+
+  function dayCell(habit, k, today, edge) {
+    const status = dayStatus(habit, k);
+    if (status === "na") return h("td", { class: "na" + edge });
+    if (k > today) return h("td", { class: "future" + edge });
+    const ticks = dayTicks(habit, k);
+    let content = null;
+    if (habit.n > 1) {
+      // several times a day: a bar showing how many of them are done
+      content = ticks.length ? progress(boxes(ticks, habit.n), "across") : null;
+    } else if (ticks.length) {
+      content = h("span", { class: "tick " + status }, status === "full" ? "✓" : "~");
     }
-    return any ? box : null;
+    const label = `${habit.name}, ${fmt(k, { day: "numeric", month: "short" })}: ${habit.n > 1 ? `${ticks.length} of ${habit.n}` : status === "full" ? "done" : status === "partial" ? "kinda" : "blank"}`;
+    return h("td", { class: edge.trim(), "aria-label": label }, content);
   }
 
-  // The bar for one habit on one day: a slice per daily sub-goal.
-  function dayBar(hb, k, future) {
-    const subs = dailySubs(hb);
-    if (!subs.length) return null;
-    return h("div", { class: "bar", style: `--hc:${hb.color}` },
-      subs.map((s) => h("span", { class: "slice s-" + (future ? "na" : subDay(s, k)) })));
+  function weekCell(habit, ws, span, today, edge) {
+    const attrs = (cls) => ({ class: "week " + cls + edge, rowspan: span });
+    if (addDays(ws, 6) < habit.created) return h("td", attrs("na"));
+    if (ws > today) return h("td", attrs("future"));
+    const done = weekTicks(habit, ws).length;
+    const short = span < 3;
+    return h("td", Object.assign(attrs(short ? "short" : ""), { "aria-label": `${habit.name}, week of ${fmt(ws, { day: "numeric", month: "short" })}: ${done} of ${habit.n}` }),
+      h("div", { class: "weekfill" },
+        progress(boxes(weekTicks(habit, ws), habit.n), short ? "across" : "down"),
+        h("span", { class: "frac" }, `${done}/${habit.n}`)));
   }
 
-  function dayCell(k, big, today) {
-    const future = k > today;
-    return h("button", {
-      class: "day" + (big ? " big" : "") + (k === today ? " today" : "") + (k === selDay ? " sel" : ""),
-      "aria-label": k, onclick: () => { selDay = k; render(); },
-    },
-      h("div", { class: "n" }, parseKey(k).getDate()),
-      state.habits.map((hb) => dayBar(hb, k, future)));
-  }
-
-  function dayDetail() {
-    const box = h("div", { class: "detail" }, h("h3", {}, fmt(selDay, { weekday: "long", day: "numeric", month: "long" })));
-    for (const hb of state.habits) {
-      box.append(h("div", { class: "hrow", style: `--hc:${hb.color}` }, h("i"), hb.name || "Untitled"));
-      if (!hb.subs.length) box.append(h("div", { class: "srow" }, h("span", {}, "No sub-goals")));
-      for (const s of hb.subs) {
-        if (selDay < s.created) { box.append(h("div", { class: "srow" }, h("span", {}, s.name), h("span", {}, "not started"))); continue; }
-        const marks = marksOf(selDay, s);
-        const parts = [];
-        for (let i = 0; i < slotsFor(s); i++) { const o = optOf(s, marks[i]); parts.push(o ? o.label : "—"); }
-        if (s.freq === "week") parts.push(`(${weekTicks(s, weekStart(selDay)).length}/${s.n} that week)`);
-        box.append(h("div", { class: "srow" }, h("span", {}, s.name), h("span", {}, parts.join(" "))));
-        const e = entryOf(selDay, s);
-        if (e && e.note) box.append(h("div", { class: "note" }, `“${e.note}”`));
+  // What got done on one day: daily habits completed / partly done, and ticks toward longer goals.
+  function dayTotals(k) {
+    const t = { full: 0, partial: 0, longer: 0 };
+    for (const x of allHabits()) {
+      if (x.freq === "day") {
+        const s = dayStatus(x, k);
+        if (s === "full") t.full++; else if (s === "partial") t.partial++;
+      } else {
+        t.longer += marksOf(k, x).filter(Boolean).length;
       }
     }
-    return box;
+    return t;
+  }
+
+  function monthChart(days, today) {
+    const series = [
+      { key: "full", label: "Daily done" },
+      { key: "partial", label: "Daily kinda" },
+      { key: "longer", label: "Toward weekly" },
+    ];
+    const data = days.map((k) => (k > today ? null : dayTotals(k)));
+    const sum = (d) => (d ? d.full + d.partial + d.longer : 0);
+    const peak = Math.max(1, allHabits().length, ...data.map(sum));
+    const step = Math.max(1, Math.ceil(peak / 4));
+    const max = Math.ceil(peak / step) * step;
+
+    const W = 340, H = 170, L = 22, R = 4, T = 8, B = 20;
+    const plotW = W - L - R, plotH = H - T - B, band = plotW / days.length;
+    const y = (v) => T + plotH - (v / max) * plotH;
+
+    const readout = h("div", { class: "readout", "aria-live": "polite" });
+    const describe = (i) => {
+      const d = data[i];
+      readout.textContent = `${fmt(days[i], { weekday: "short", day: "numeric", month: "short" })}: ${d.full} done · ${d.partial} kinda · ${d.longer} toward weekly`;
+    };
+
+    const chart = svg("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Habits completed each day this month" },
+      svg("defs", {}, svg("pattern", { id: "hatch", width: "4", height: "4", patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" },
+        svg("rect", { width: "2", height: "4", class: "hatchline" }))));
+
+    for (let v = 0; v <= max; v += step) {
+      chart.append(svg("line", { class: v === 0 ? "axis" : "gridline", x1: L, x2: W - R, y1: y(v), y2: y(v) }),
+        svg("text", { class: "ylab", x: L - 5, y: y(v) + 3, "text-anchor": "end" }, v));
+    }
+
+    const marker = svg("rect", { class: "marker", x: L, y: T, width: band, height: plotH, visibility: "hidden" });
+    chart.append(marker);
+
+    days.forEach((k, i) => {
+      const x = L + i * band;
+      const date = parseKey(k).getDate();
+      if (date === 1 || date % 5 === 0) chart.append(svg("text", { class: "xlab", x: x + band / 2, y: H - 6, "text-anchor": "middle" }, date));
+      const d = data[i];
+      if (!d) return;
+      let base = 0;
+      const present = series.filter((s) => d[s.key]);
+      present.forEach((s, j) => {
+        const top = y(base + d[s.key]);
+        const bottom = y(base) - (j ? 1.5 : 0); // small gap between stacked parts
+        const w = band * 0.7, bx = x + (band - w) / 2, ht = Math.max(1, bottom - top);
+        const r = j === present.length - 1 ? Math.min(2.5, w / 2, ht) : 0; // rounded only at the top end
+        chart.append(svg("path", { class: "bar-" + s.key, d: `M${bx},${bottom}V${top + r}Q${bx},${top} ${bx + r},${top}H${bx + w - r}Q${bx + w},${top} ${bx + w},${top + r}V${bottom}Z` }));
+        base += d[s.key];
+      });
+      const pick = () => { marker.setAttribute("x", x); marker.setAttribute("visibility", "visible"); describe(i); };
+      chart.append(svg("rect", { class: "hit", x, y: T, width: band, height: plotH, "data-day": k, onclick: pick, onpointerenter: pick }));
+    });
+
+    const last = data.reduce((acc, d, i) => (d ? i : acc), -1);
+    if (last >= 0) describe(last); else readout.textContent = "Nothing to show yet.";
+
+    return h("div", { class: "chartbox" },
+      h("h3", {}, "Done each day"),
+      h("div", { class: "chartkey" }, series.map((s) => h("span", {}, h("i", { class: "sw-" + s.key }), s.label))),
+      chart, readout);
   }
 
   // ---------- notifications ----------
@@ -656,15 +777,15 @@
     const today = todayKey();
     const items = [], skipIds = [];
     let pending = 0;
-    for (const hb of state.habits) for (const s of hb.subs) {
-      const marks = marksOf(today, s);
-      const done = s.freq === "day"
-        ? Array.from({ length: s.n }, (_, i) => marks[i]).every(Boolean)
-        : marks.some(Boolean) || weekTicks(s, weekStart(today)).length >= s.n;
+    for (const goal of state.goals) for (const habit of goal.habits) {
+      const marks = marksOf(today, habit);
+      const done = habit.freq === "day"
+        ? Array.from({ length: habit.n }, (_, i) => marks[i]).every(Boolean)
+        : marks.some(Boolean) || weekTicks(habit, weekStart(today)).length >= habit.n;
       if (!done) pending++;
-      if (s.remind && s.times && s.times.length) {
-        items.push({ id: s.id, title: s.name, body: hb.name || "", times: s.times });
-        if (done) skipIds.push(s.id);
+      if (habit.remind && habit.times && habit.times.length) {
+        items.push({ id: habit.id, title: habit.name, body: goal.name || "", times: habit.times });
+        if (done) skipIds.push(habit.id);
       }
     }
     return {
@@ -735,7 +856,7 @@
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && !document.querySelector(".overlay")) {
       const t = todayKey();
-      if (t !== lastToday) { lastToday = t; selDay = t; anchor = t; render(); }
+      if (t !== lastToday) { lastToday = t; pastDay = null; anchor = t; tableScroll = null; app.replaceChildren(); render(); }
     }
   });
   render();
