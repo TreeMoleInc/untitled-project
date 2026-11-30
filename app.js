@@ -171,7 +171,6 @@
   let pastDay = null;          // a previous day being viewed on the Goals page; null = today
   let viewDate = todayKey();   // the day the Goals page is showing
   let anchor = todayKey();     // any day inside the month the tracker shows
-  let tableScroll = null;      // where the month table was scrolled to; null = jump to today
   const openStrategies = new Set(); // goal ids whose strategies are expanded
 
   const app = document.getElementById("app");
@@ -181,23 +180,28 @@
     if (pastDay && pastDay >= today) pastDay = null;
     viewDate = pastDay || today;
     const y = window.scrollY;
-    const wrap = app.querySelector(".tablewrap");
-    const keep = wrap ? { top: wrap.scrollTop, left: wrap.scrollLeft } : null;
-    if (keep) tableScroll = keep;
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
     app.replaceChildren(tab === "goals" ? goalsPage() : trackerPage());
     window.scrollTo(0, y);
-    placeTable();
+    fitHeadings();
   }
 
-  // Open the month table at today's row (or where it was left).
-  function placeTable() {
-    const wrap = app.querySelector(".tablewrap");
-    if (!wrap) return;
-    if (tableScroll) { wrap.scrollTop = tableScroll.top; wrap.scrollLeft = tableScroll.left; return; }
-    const row = wrap.querySelector("tr.today");
-    if (row) wrap.scrollTop = Math.max(0, row.offsetTop - wrap.clientHeight * 0.6);
+  // Slanted headings lean past their column; make just enough room so the last ones stay on the page.
+  function fitHeadings() {
+    const box = app.querySelector(".tablebox");
+    if (!box) return;
+    let room = 0;
+    box.style.paddingRight = "0px";
+    for (let pass = 0; pass < 4; pass++) {
+      const limit = box.getBoundingClientRect().right + 12; // the page margin can be used too
+      let over = 0;
+      box.querySelectorAll(".slant").forEach((s) => { over = Math.max(over, s.getBoundingClientRect().right - limit); });
+      if (over <= 0.5) break;
+      room += Math.ceil(over);
+      box.style.paddingRight = `${room}px`;
+    }
   }
+  window.addEventListener("resize", fitHeadings);
 
   document.getElementById("tabs").addEventListener("click", (e) => {
     const b = e.target.closest(".tab");
@@ -565,7 +569,7 @@
     const days = [];
     for (let k = from; k <= to; k = addDays(k, 1)) days.push(k);
 
-    const go = (k) => () => { anchor = k; tableScroll = null; app.replaceChildren(); render(); };
+    const go = (k) => () => { anchor = k; render(); };
     page.append(h("div", { class: "month" },
       h("button", { class: "ghost", "aria-label": "Earlier", disabled: from <= monthStart(earliestStart()), onclick: go(addDays(from, -1)) }, "‹"),
       h("div", { class: "label" }, fmt(from, { month: "long", year: "numeric" })),
@@ -581,25 +585,24 @@
     return page;
   }
 
-  // Days run downwards, habits across, grouped under their goal. Daily habits get a cell per day;
-  // weekly habits get one tall cell per week with a progress bar.
+  // Days run downwards, habits across (kept in goal order, marked with the goal's colour).
+  // Daily habits get a cell per day; weekly habits get one tall cell per week with a progress bar.
+  // Lines are only drawn between cells, like a noughts-and-crosses board.
   function monthTable(goals, days, today) {
-    const habits = goals.flatMap((g) => g.habits.map((x, i) => ({ habit: x, goal: g, first: i === 0 })));
-    const tall = habits.length > 3; // not enough width for horizontal names
+    const columns = goals.flatMap((g) => g.habits.map((x) => ({ habit: x, goal: g })));
+    const edges = (i, lastRow) => (i === columns.length - 1 ? " end" : "") + (lastRow ? " bottom" : "");
 
-    const head = h("thead", {},
-      h("tr", { class: "goals" },
-        h("th", { class: "datecol", rowspan: "2" }, ""),
-        goals.map((g) => h("th", { class: "goalhead first", colspan: g.habits.length, style: `--hc:${g.color}` }, h("span", {}, g.name || "Untitled")))),
-      h("tr", { class: "habits" },
-        habits.map(({ habit, goal, first }) => h("th", { class: "habithead" + (first ? " first" : "") + (tall ? " tall" : ""), style: `--hc:${goal.color}` }, h("span", {}, habit.name || "Untitled")))));
+    const head = h("thead", {}, h("tr", {},
+      h("th", { class: "datecol" }, ""),
+      columns.map(({ habit, goal }) => h("th", { class: "habithead", scope: "col", style: `--hc:${goal.color}` },
+        h("span", { class: "slant" }, habit.name || "Untitled")))));
 
     const body = h("tbody");
     days.forEach((k, row) => {
       const edited = !!state.edited[k];
-      const monday = weekStart(k) === k;
-      const tr = h("tr", { class: (k === today ? "today " : "") + (monday ? "monday" : "") },
-        h("th", { class: "datecol", scope: "row" },
+      const lastRow = row === days.length - 1;
+      const tr = h("tr", { class: k === today ? "today" : "" },
+        h("th", { class: "datecol" + (lastRow ? " bottom" : ""), scope: "row" },
           h("button", {
             class: "datebtn", disabled: k > today,
             "aria-label": `${fmt(k, { weekday: "long", day: "numeric", month: "long" })}${edited ? ", edited later" : ""}`,
@@ -607,23 +610,22 @@
           }, h("small", {}, fmt(k, { weekday: "short" })), h("span", {}, parseKey(k).getDate())),
           edited ? h("span", { class: "corner" }) : null));
 
-      for (const { habit, first } of habits) {
-        const edge = first ? " first" : "";
+      columns.forEach(({ habit }, i) => {
         if (habit.freq === "day") {
-          tr.append(dayCell(habit, k, today, edge));
-        } else {
-          const ws = weekStart(k);
-          if (row !== 0 && ws !== k) continue; // covered by the tall cell above
-          const lastOfWeek = addDays(ws, 6);
-          const end = lastOfWeek < days[days.length - 1] ? lastOfWeek : days[days.length - 1];
-          const span = Math.round((parseKey(end) - parseKey(k)) / 86400000) + 1;
-          tr.append(weekCell(habit, ws, span, today, edge));
+          tr.append(dayCell(habit, k, today, edges(i, lastRow)));
+          return;
         }
-      }
+        const ws = weekStart(k);
+        if (row !== 0 && ws !== k) return; // covered by the tall cell above
+        const lastOfWeek = addDays(ws, 6);
+        const end = lastOfWeek < days[days.length - 1] ? lastOfWeek : days[days.length - 1];
+        const span = Math.round((parseKey(end) - parseKey(k)) / 86400000) + 1;
+        tr.append(weekCell(habit, ws, span, today, edges(i, row + span === days.length)));
+      });
       body.append(tr);
     });
 
-    return h("div", { class: "tablewrap" }, h("table", { class: "log" }, head, body));
+    return h("div", { class: "tablebox" }, h("table", { class: "log" }, head, body));
   }
 
   function progress(statuses, direction) {
@@ -646,27 +648,35 @@
     return h("td", { class: edge.trim(), "aria-label": label }, content);
   }
 
+  // One unbroken upright bar for the week: it fills from the top like the days, done first, then kinda.
+  function weekBar(ticks, n) {
+    const counted = ticks.slice(0, n);
+    const done = counted.filter((t) => t.level === "full").length;
+    const part = (cls, count) => (count ? h("i", { class: cls, style: `height:${(count / n) * 100}%` }) : null);
+    return h("div", { class: "vbar" }, part("seg-full", done), part("seg-partial", counted.length - done));
+  }
+
   function weekCell(habit, ws, span, today, edge) {
     const attrs = (cls) => ({ class: "week " + cls + edge, rowspan: span });
     if (addDays(ws, 6) < habit.created) return h("td", attrs("na"));
     if (ws > today) return h("td", attrs("future"));
-    const done = weekTicks(habit, ws).length;
-    const short = span < 3;
-    return h("td", Object.assign(attrs(short ? "short" : ""), { "aria-label": `${habit.name}, week of ${fmt(ws, { day: "numeric", month: "short" })}: ${done} of ${habit.n}` }),
-      h("div", { class: "weekfill" },
-        progress(boxes(weekTicks(habit, ws), habit.n), short ? "across" : "down"),
-        h("span", { class: "frac" }, `${done}/${habit.n}`)));
+    const ticks = weekTicks(habit, ws);
+    return h("td", Object.assign(attrs(""), { "aria-label": `${habit.name}, week of ${fmt(ws, { day: "numeric", month: "short" })}: ${ticks.length} of ${habit.n}` }),
+      h("div", { class: "weekfill" }, weekBar(ticks, habit.n)));
   }
 
-  // What got done on one day: daily habits completed / partly done, and ticks toward longer goals.
+  // What got done on one day. A tick toward a weekly habit counts the same as any other.
   function dayTotals(k) {
-    const t = { full: 0, partial: 0, longer: 0 };
+    const t = { full: 0, partial: 0 };
     for (const x of allHabits()) {
       if (x.freq === "day") {
         const s = dayStatus(x, k);
         if (s === "full") t.full++; else if (s === "partial") t.partial++;
       } else {
-        t.longer += marksOf(k, x).filter(Boolean).length;
+        for (const id of marksOf(k, x)) {
+          const o = optOf(x, id);
+          if (o) t[o.level === "full" ? "full" : "partial"]++;
+        }
       }
     }
     return t;
@@ -674,12 +684,11 @@
 
   function monthChart(days, today) {
     const series = [
-      { key: "full", label: "Daily done" },
-      { key: "partial", label: "Daily kinda" },
-      { key: "longer", label: "Toward weekly" },
+      { key: "full", label: "Done" },
+      { key: "partial", label: "Kinda" },
     ];
     const data = days.map((k) => (k > today ? null : dayTotals(k)));
-    const sum = (d) => (d ? d.full + d.partial + d.longer : 0);
+    const sum = (d) => (d ? d.full + d.partial : 0);
     const peak = Math.max(1, allHabits().length, ...data.map(sum));
     const step = Math.max(1, Math.ceil(peak / 4));
     const max = Math.ceil(peak / step) * step;
@@ -691,12 +700,10 @@
     const readout = h("div", { class: "readout", "aria-live": "polite" });
     const describe = (i) => {
       const d = data[i];
-      readout.textContent = `${fmt(days[i], { weekday: "short", day: "numeric", month: "short" })}: ${d.full} done · ${d.partial} kinda · ${d.longer} toward weekly`;
+      readout.textContent = `${fmt(days[i], { weekday: "short", day: "numeric", month: "short" })}: ${d.full} done · ${d.partial} kinda`;
     };
 
-    const chart = svg("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Habits completed each day this month" },
-      svg("defs", {}, svg("pattern", { id: "hatch", width: "4", height: "4", patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" },
-        svg("rect", { width: "2", height: "4", class: "hatchline" }))));
+    const chart = svg("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Habits completed each day this month" });
 
     for (let v = 0; v <= max; v += step) {
       chart.append(svg("line", { class: v === 0 ? "axis" : "gridline", x1: L, x2: W - R, y1: y(v), y2: y(v) }),
@@ -856,7 +863,7 @@
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && !document.querySelector(".overlay")) {
       const t = todayKey();
-      if (t !== lastToday) { lastToday = t; pastDay = null; anchor = t; tableScroll = null; app.replaceChildren(); render(); }
+      if (t !== lastToday) { lastToday = t; pastDay = null; anchor = t; render(); }
     }
   });
   render();

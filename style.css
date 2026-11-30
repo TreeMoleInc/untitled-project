@@ -11,32 +11,13 @@
   --full: #1c7d55;        /* done */
   --partial: #e8902a;     /* kinda */
   --on-mark: #fffdf6;
-  --tint: 70%;            /* strength of goal colours behind table headings */
+  --rule: #a9a291;        /* pencil lines of the month table */
   --ink: #1f1e1b;         /* text drawn on top of pastel fills */
   --danger: #a83b32;
   --shadow: 0 1px 2px rgba(60, 48, 24, 0.09);
   --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .35 0 0 0 0 .28 0 0 0 0 .15 0 0 0 .09 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
   --serif: ui-serif, "New York", "Iowan Old Style", Georgia, serif;
-  color-scheme: light;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #1c1c1d;
-    --card: #252527;
-    --text: #e8e6df;
-    --muted: #9c998f;
-    --line: #3d3c39;
-    --accent: #dedbd1;
-    --on-accent: #1c1c1d;
-    --full: #2a9a76;
-    --partial: #c9761c;
-    --tint: 34%;
-    --danger: #d9776d;
-    --shadow: none;
-    --grain: none;
-    color-scheme: dark;
-  }
+  color-scheme: only light; /* paper only: no dark mode */
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -159,31 +140,30 @@ h1, h2, h3 { font-family: var(--serif); }
 .month .label { font: 600 19px var(--serif); }
 .month button { width: 40px; height: 36px; }
 
-.tablewrap {
-  position: relative; overflow: auto; max-height: 64vh; overscroll-behavior-x: contain;
-  background: var(--card); border: 1px solid var(--muted); border-radius: 4px;
+/* The month table sits straight on the paper, fits the page's width and scrolls only with the page. */
+table.log { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+.log th, .log td { border-right: 1.5px solid var(--rule); border-bottom: 1.5px solid var(--rule); padding: 0; text-align: center; }
+/* noughts-and-crosses: lines between cells only, none around the outside */
+.log .end { border-right: none; }
+.log .bottom { border-bottom: none; }
+
+.log thead th { height: 94px; border-right: none; vertical-align: bottom; position: relative; font-weight: 600; }
+.log thead .datecol { width: 48px; }
+/* slanted habit names, each underlined in its goal's colour */
+.slant {
+  position: absolute; left: 50%; bottom: 3px; margin-left: -2px;
+  max-width: 108px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  transform-origin: left bottom; transform: rotate(-52deg);
+  font-size: 12px; line-height: 15px; padding: 0 4px 1px 2px;
+  border-bottom: 3px solid var(--hc);
 }
-table.log { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: auto; }
-.log th, .log td { border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 0; text-align: center; }
-.log .first { border-left: 1px solid var(--muted); }
 
-.log thead { position: sticky; top: 0; z-index: 3; }
-.log thead th { background: var(--card); font-weight: 600; }
-.log th.goalhead { background: color-mix(in srgb, var(--hc) var(--tint), var(--card)); font: 600 13px var(--serif); padding: 5px 4px; }
-.log th.goalhead span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: break-word; line-height: 1.2; }
-.log th.habithead { background: color-mix(in srgb, var(--hc) calc(var(--tint) / 3), var(--card)); font-size: 11.5px; min-width: 42px; padding: 5px 3px; vertical-align: bottom; border-bottom-color: var(--muted); line-height: 1.2; }
-.log th.habithead span { display: inline-block; overflow-wrap: anywhere; }
-.log th.habithead.tall span { writing-mode: vertical-rl; transform: rotate(180deg); max-height: 88px; overflow: hidden; text-align: left; }
-
-.log .datecol { position: sticky; left: 0; z-index: 2; width: 52px; min-width: 52px; background: var(--card); border-right-color: var(--muted); }
-.log thead .datecol { z-index: 4; border-bottom-color: var(--muted); }
 .log tbody tr { height: 34px; }
-.log tr.monday > * { border-top: 1px solid var(--muted); }
-.log tr.monday:first-child > * { border-top: none; }
-.datebtn { display: flex; align-items: baseline; justify-content: center; gap: 4px; width: 100%; height: 33px; background: none; border: none; padding: 0; line-height: 33px; }
+.datebtn { display: flex; align-items: baseline; justify-content: center; gap: 4px; width: 100%; height: 32px; background: none; border: none; padding: 0; line-height: 32px; }
 .datebtn small { font-size: 10px; color: var(--muted); }
 .datebtn span { font-size: 14px; font-weight: 600; }
 .datebtn:disabled { opacity: 0.4; cursor: default; }
+.log tbody .datecol { position: relative; }
 .log tbody .datecol .corner { border-top-width: 10px; border-left-width: 10px; }
 .log tr.today .datecol { background: var(--accent); }
 .log tr.today .datebtn, .log tr.today .datebtn small { color: var(--on-accent); }
@@ -195,19 +175,20 @@ table.log { width: 100%; border-collapse: separate; border-spacing: 0; table-lay
 .tick.full { color: var(--full); }
 .tick.partial { color: var(--partial); font-size: 24px; }
 
-/* progress bars: one segment per required time */
+/* several times a day: a short bar with one segment per time */
 .prog { display: flex; gap: 2px; border: 1px solid var(--muted); border-radius: 3px; padding: 2px; }
 .prog i { flex: 1; border-radius: 1px; background: color-mix(in srgb, var(--muted) 16%, transparent); }
 .prog i.seg-full { background: var(--full); }
 .prog i.seg-partial { background: var(--partial); }
-.prog.across { flex-direction: row; width: calc(100% - 8px); height: 12px; margin: 0 auto; }
-.prog.down { flex-direction: column; width: 14px; flex: 1; }
+.prog.across { width: calc(100% - 6px); height: 12px; margin: 0 auto; }
 
+/* longer than a day: one unbroken upright bar down the whole period */
 .log td.week { position: relative; }
-.weekfill { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 6px 0 4px; overflow: hidden; }
-.log td.week.short .weekfill { gap: 1px; padding: 2px 0; }
-.log td.week.short .prog.across { height: 9px; padding: 1px; }
-.frac { font-size: 11px; color: var(--muted); line-height: 1.1; }
+.weekfill { position: absolute; inset: 0; display: flex; justify-content: center; padding: 5px 0; }
+.vbar { display: flex; flex-direction: column; width: 12px; height: 100%; overflow: hidden; border-radius: 6px; background: color-mix(in srgb, var(--muted) 18%, transparent); }
+.vbar i { display: block; flex: none; }
+.vbar i.seg-full { background: var(--full); }
+.vbar i.seg-partial { background: var(--partial); }
 
 .key { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin: 10px 0 0; font-size: 12.5px; color: var(--muted); }
 .key .tick { font-size: 15px; }
@@ -221,15 +202,12 @@ table.log { width: 100%; border-collapse: separate; border-spacing: 0; table-lay
 .chartkey i { display: inline-block; width: 11px; height: 11px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
 .sw-full { background: var(--full); }
 .sw-partial { background: var(--partial); }
-.sw-longer { background: repeating-linear-gradient(45deg, var(--text) 0 2px, transparent 2px 4px); border: 1px solid var(--text); }
 svg.chart { display: block; width: 100%; height: auto; touch-action: pan-y; }
 .chart .gridline { stroke: var(--line); stroke-width: 1; }
 .chart .axis { stroke: var(--muted); stroke-width: 1; }
 .chart text { font-size: 10px; fill: var(--muted); }
 .chart .bar-full { fill: var(--full); }
 .chart .bar-partial { fill: var(--partial); }
-.chart .bar-longer { fill: url(#hatch); stroke: var(--text); stroke-width: 0.7; }
-.chart .hatchline { fill: var(--text); }
 .chart .marker { fill: color-mix(in srgb, var(--text) 9%, transparent); }
 .chart .hit { fill: transparent; cursor: pointer; }
 .readout { font-size: 13px; margin-top: 4px; min-height: 18px; }
