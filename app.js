@@ -590,7 +590,6 @@
   // Lines are only drawn between cells, like a noughts-and-crosses board.
   function monthTable(goals, days, today) {
     const columns = goals.flatMap((g) => g.habits.map((x) => ({ habit: x, goal: g })));
-    const edges = (i, lastRow) => (i === columns.length - 1 ? " end" : "") + (lastRow ? " bottom" : "");
 
     const head = h("thead", {}, h("tr", {},
       h("th", { class: "datecol" }, ""),
@@ -600,9 +599,8 @@
     const body = h("tbody");
     days.forEach((k, row) => {
       const edited = !!state.edited[k];
-      const lastRow = row === days.length - 1;
       const tr = h("tr", { class: k === today ? "today" : "" },
-        h("th", { class: "datecol" + (lastRow ? " bottom" : ""), scope: "row" },
+        h("th", { class: "datecol", scope: "row" },
           h("button", {
             class: "datebtn", disabled: k > today,
             "aria-label": `${fmt(k, { weekday: "long", day: "numeric", month: "long" })}${edited ? ", edited later" : ""}`,
@@ -610,9 +608,9 @@
           }, h("small", {}, fmt(k, { weekday: "short" })), h("span", {}, parseKey(k).getDate())),
           edited ? h("span", { class: "corner" }) : null));
 
-      columns.forEach(({ habit }, i) => {
+      columns.forEach(({ habit }) => {
         if (habit.freq === "day") {
-          tr.append(dayCell(habit, k, today, edges(i, lastRow)));
+          tr.append(dayCell(habit, k, today));
           return;
         }
         const ws = weekStart(k);
@@ -620,49 +618,45 @@
         const lastOfWeek = addDays(ws, 6);
         const end = lastOfWeek < days[days.length - 1] ? lastOfWeek : days[days.length - 1];
         const span = Math.round((parseKey(end) - parseKey(k)) / 86400000) + 1;
-        tr.append(weekCell(habit, ws, span, today, edges(i, row + span === days.length)));
+        tr.append(weekCell(habit, ws, span, today));
       });
       body.append(tr);
     });
 
-    return h("div", { class: "tablebox" }, h("table", { class: "log" }, head, body));
+    const width = `min(100%, ${46 + columns.length * 36}px)`; // slim columns that only squeeze when there are many
+    return h("div", { class: "tablebox" }, h("table", { class: "log", style: `width:${width}` }, head, body));
   }
 
-  function progress(statuses, direction) {
-    return h("div", { class: "prog " + direction }, statuses.map((s) => h("i", { class: "seg-" + s })));
-  }
-
-  function dayCell(habit, k, today, edge) {
-    const status = dayStatus(habit, k);
-    if (status === "na") return h("td", { class: "na" + edge });
-    if (k > today) return h("td", { class: "future" + edge });
-    const ticks = dayTicks(habit, k);
-    let content = null;
-    if (habit.n > 1) {
-      // several times a day: a bar showing how many of them are done
-      content = ticks.length ? progress(boxes(ticks, habit.n), "across") : null;
-    } else if (ticks.length) {
-      content = h("span", { class: "tick " + status }, status === "full" ? "✓" : "~");
-    }
-    const label = `${habit.name}, ${fmt(k, { day: "numeric", month: "short" })}: ${habit.n > 1 ? `${ticks.length} of ${habit.n}` : status === "full" ? "done" : status === "partial" ? "kinda" : "blank"}`;
-    return h("td", { class: edge.trim(), "aria-label": label }, content);
-  }
-
-  // One unbroken upright bar for the week: it fills from the top like the days, done first, then kinda.
-  function weekBar(ticks, n) {
+  // One unbroken upright bar: it fills from the top like the days, done first, then kinda.
+  function fillBar(ticks, n) {
     const counted = ticks.slice(0, n);
     const done = counted.filter((t) => t.level === "full").length;
     const part = (cls, count) => (count ? h("i", { class: cls, style: `height:${(count / n) * 100}%` }) : null);
-    return h("div", { class: "vbar" }, part("seg-full", done), part("seg-partial", counted.length - done));
+    return h("div", { class: "fill" }, part("seg-full", done), part("seg-partial", counted.length - done));
   }
 
-  function weekCell(habit, ws, span, today, edge) {
-    const attrs = (cls) => ({ class: "week " + cls + edge, rowspan: span });
+  function dayCell(habit, k, today) {
+    const status = dayStatus(habit, k);
+    if (status === "na") return h("td", { class: "na" });
+    if (k > today) return h("td", { class: "future" });
+    const ticks = dayTicks(habit, k);
+    let content = null;
+    if (ticks.length) {
+      content = habit.n > 1
+        ? fillBar(ticks, habit.n) // several times a day: how much of the day's count is done
+        : h("span", { class: "tick " + status }, status === "full" ? "✓" : "~");
+    }
+    const label = `${habit.name}, ${fmt(k, { day: "numeric", month: "short" })}: ${habit.n > 1 ? `${ticks.length} of ${habit.n}` : status === "full" ? "done" : status === "partial" ? "kinda" : "blank"}`;
+    return h("td", { "aria-label": label }, content);
+  }
+
+  function weekCell(habit, ws, span, today) {
+    const attrs = (cls) => ({ class: "week " + cls, rowspan: span });
     if (addDays(ws, 6) < habit.created) return h("td", attrs("na"));
     if (ws > today) return h("td", attrs("future"));
     const ticks = weekTicks(habit, ws);
     return h("td", Object.assign(attrs(""), { "aria-label": `${habit.name}, week of ${fmt(ws, { day: "numeric", month: "short" })}: ${ticks.length} of ${habit.n}` }),
-      h("div", { class: "weekfill" }, weekBar(ticks, habit.n)));
+      h("div", { class: "weekfill" }, fillBar(ticks, habit.n)));
   }
 
   // What got done on one day. A tick toward a weekly habit counts the same as any other.

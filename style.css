@@ -141,14 +141,14 @@ h1, h2, h3 { font-family: var(--serif); }
 .month button { width: 40px; height: 36px; }
 
 /* The month table sits straight on the paper, fits the page's width and scrolls only with the page. */
-table.log { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+.tablebox { display: flow-root; }
+/* narrow columns (set per table in app.js), centred on the page */
+table.log { margin: 0 auto; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+/* lines between cells and along the right and bottom; the top and left stay open */
 .log th, .log td { border-right: 1.5px solid var(--rule); border-bottom: 1.5px solid var(--rule); padding: 0; text-align: center; }
-/* noughts-and-crosses: lines between cells only, none around the outside */
-.log .end { border-right: none; }
-.log .bottom { border-bottom: none; }
 
 .log thead th { height: 94px; border-right: none; vertical-align: bottom; position: relative; font-weight: 600; }
-.log thead .datecol { width: 48px; }
+.log thead .datecol { width: 46px; }
 /* slanted habit names, each underlined in its goal's colour */
 .slant {
   position: absolute; left: 50%; bottom: 3px; margin-left: -2px;
@@ -175,20 +175,15 @@ table.log { width: 100%; table-layout: fixed; border-collapse: separate; border-
 .tick.full { color: var(--full); }
 .tick.partial { color: var(--partial); font-size: 24px; }
 
-/* several times a day: a short bar with one segment per time */
-.prog { display: flex; gap: 2px; border: 1px solid var(--muted); border-radius: 3px; padding: 2px; }
-.prog i { flex: 1; border-radius: 1px; background: color-mix(in srgb, var(--muted) 16%, transparent); }
-.prog i.seg-full { background: var(--full); }
-.prog i.seg-partial { background: var(--partial); }
-.prog.across { width: calc(100% - 6px); height: 12px; margin: 0 auto; }
-
-/* longer than a day: one unbroken upright bar down the whole period */
+/* several times a day, or longer than a day: one unbroken upright bar that sits snugly in its block */
+.fill { display: flex; flex-direction: column; overflow: hidden; border-radius: 7px; background: color-mix(in srgb, var(--muted) 18%, transparent); }
+.fill i { display: block; flex: none; }
+.fill i.seg-full { background: var(--full); }
+.fill i.seg-partial { background: var(--partial); }
+.log td .fill { width: calc(100% - 6px); height: 27px; margin: 0 auto; }
 .log td.week { position: relative; }
-.weekfill { position: absolute; inset: 0; display: flex; justify-content: center; padding: 5px 0; }
-.vbar { display: flex; flex-direction: column; width: 12px; height: 100%; overflow: hidden; border-radius: 6px; background: color-mix(in srgb, var(--muted) 18%, transparent); }
-.vbar i { display: block; flex: none; }
-.vbar i.seg-full { background: var(--full); }
-.vbar i.seg-partial { background: var(--partial); }
+.weekfill { position: absolute; inset: 3px; }
+.log td.week .weekfill .fill { width: 100%; height: 100%; }
 
 .key { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin: 10px 0 0; font-size: 12.5px; color: var(--muted); }
 .key .tick { font-size: 15px; }
