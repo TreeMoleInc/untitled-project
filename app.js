@@ -105,7 +105,33 @@
     return first;
   }
 
-  // One daily habit on one day: its filled ticks (best first) and "full" | "partial" | "empty" | "na"
+  // Pausing: a habit can be paused for a stretch of days (habit.pauses = [{ from, to }], to = null while
+  // it is still paused). Paused days show || in the tracker and don't count against a streak or send reminders.
+  const pausesOf = (habit) => habit.pauses || [];
+  const isPaused = (habit, date) => pausesOf(habit).some((p) => date >= p.from && (!p.to || date <= p.to));
+  function setPaused(habit, on) {
+    const today = todayKey();
+    if (on) {
+      if (!isPaused(habit, today)) habit.pauses = [...pausesOf(habit), { from: today, to: null }];
+      return;
+    }
+    habit.pauses = pausesOf(habit).flatMap((p) => {
+      if (p.to && p.to < today) return [p];          // already over
+      if (p.from >= today) return [];                // never really started
+      return [{ from: p.from, to: addDays(today, -1) }];
+    });
+  }
+  // A whole week (from when the habit began until today) spent paused, with nothing ticked.
+  function weekPaused(habit, ws) {
+    const from = ws < habit.created ? habit.created : ws;
+    const last = addDays(ws, 6), now = todayKey();
+    const to = last > now ? now : last;
+    if (from > to) return false;
+    for (let k = from; k <= to; k = addDays(k, 1)) if (!isPaused(habit, k)) return false;
+    return weekTicks(habit, ws).length === 0;
+  }
+
+  // One daily habit on one day: its filled ticks (best first) and "full" | "partial" | "empty" | "paused" | "na"
   function dayTicks(habit, date) {
     const marks = marksOf(date, habit);
     const ticks = [];
@@ -115,6 +141,7 @@
   function dayStatus(habit, date) {
     if (date < habit.created) return "na";
     const ticks = dayTicks(habit, date);
+    if (!ticks.length && isPaused(habit, date)) return "paused";
     if (ticks.filter((t) => t.level === "full").length === habit.n) return "full";
     return ticks.length ? "partial" : "empty";
   }
@@ -137,7 +164,7 @@
     if (daily.length) {
       const start = daily.map((x) => x.created).sort()[0];
       const dayFull = (k) => {
-        const due = daily.filter((x) => k >= x.created);
+        const due = daily.filter((x) => k >= x.created && dayStatus(x, k) !== "paused");
         return due.length ? due.every((x) => dayStatus(x, k) === "full") : null;
       };
       let k = today, n = 0;
@@ -151,7 +178,7 @@
     if (weekly.length) {
       const start = weekStart(weekly.map((x) => x.created).sort()[0]);
       const met = (ws) => {
-        const due = weekly.filter((x) => addDays(ws, 6) >= x.created);
+        const due = weekly.filter((x) => addDays(ws, 6) >= x.created && !weekPaused(x, ws));
         return due.length ? due.every((x) => boxes(weekTicks(x, ws), x.n).every((b) => b === "full")) : null;
       };
       let ws = weekStart(today), n = 0;
@@ -367,7 +394,17 @@
     return card;
   }
 
+  const pauseMark = () => h("span", { class: "pause", "aria-hidden": "true" }, h("i"), h("i"));
+
   function habitRow(habit) {
+    if (!pastDay && isPaused(habit, viewDate)) {
+      return h("div", { class: "sub paused" },
+        h("div", { class: "sub-main" },
+          h("div", { class: "sub-name" }, habit.name || "Untitled"),
+          h("div", { class: "sub-meta" }, `${freqText(habit)} · Paused`)),
+        h("div", { class: "pausedside" }, pauseMark(),
+          h("button", { class: "ghost small", onclick: () => { setPaused(habit, false); save(); render(); } }, "Resume")));
+    }
     const marks = marksOf(viewDate, habit);
     const slots = h("div", { class: "slots" });
     for (let i = 0; i < slotsFor(habit); i++) {
@@ -381,6 +418,7 @@
     }
 
     const meta = [freqText(habit)];
+    if (pastDay && isPaused(habit, viewDate)) meta.push("Paused that day");
     if (habit.freq === "week") meta.push(`${weekTicks(habit, weekStart(viewDate)).length}/${habit.n} ${pastDay ? "that" : "this"} week`);
     const note = (entryOf(viewDate, habit) || {}).note;
 
@@ -445,7 +483,7 @@
       h("textarea", { class: "plain strat-edit", placeholder: "Ideas, rules or reminders that help you stick to this goal", value: goal.strategies || "", oninput: (e) => { goal.strategies = e.target.value; save(); } })));
     for (const habit of goal.habits) {
       card.append(h("div", { class: "sub" },
-        h("div", { class: "sub-main" }, h("div", { class: "sub-name" }, habit.name || "Untitled"), h("div", { class: "sub-meta" }, freqText(habit))),
+        h("div", { class: "sub-main" }, h("div", { class: "sub-name" }, habit.name || "Untitled"), h("div", { class: "sub-meta" }, freqText(habit) + (isPaused(habit, todayKey()) ? " · Paused" : ""))),
         h("button", { class: "ghost small", onclick: () => habitSheet(goal, habit) }, "Edit")));
     }
     card.append(h("div", { class: "card-foot" },
@@ -464,7 +502,7 @@
     // Work on a copy so Cancel really cancels.
     const habit = existing
       ? JSON.parse(JSON.stringify(existing))
-      : { id: uid(), name: "", freq: "day", n: 1, notes: false, remind: false, times: ["09:00"], options: defaultOptions(), created: todayKey() };
+      : { id: uid(), name: "", freq: "day", n: 1, notes: false, remind: false, times: ["09:00"], options: defaultOptions(), created: todayKey(), pauses: [] };
 
     const body = h("div");
     const draw = () => {
@@ -496,7 +534,11 @@
               habit.times.length > 1 ? h("button", { class: "ghost small", onclick: () => { habit.times.splice(i, 1); draw(); } }, "✕") : null)),
             h("button", { class: "ghost small", onclick: () => { habit.times.push("18:00"); draw(); } }, "+ Add a time"),
             h("p", { class: "hint" }, "You'll get a notification at each time, unless it's already done."),
-          ] : null));
+          ] : null),
+
+        existing ? h("div", { class: "field" },
+          toggle("Pause this habit", isPaused(habit, todayKey()), (v) => { setPaused(habit, v); draw(); }),
+          h("p", { class: "hint" }, "Paused days show || in the tracker. Your streak carries on and there are no reminders until you resume.")) : null);
     };
     draw();
 
@@ -579,6 +621,7 @@
     page.append(h("div", { class: "key" },
       h("span", {}, h("b", { class: "tick full" }, "✓"), " done"),
       h("span", {}, h("b", { class: "tick partial" }, "~"), " kinda"),
+      h("span", {}, pauseMark(), " paused"),
       h("span", {}, h("i", { class: "corner-key" }), " edited later"),
       h("span", { class: "tip" }, "Tap a date to view or edit that day.")));
     page.append(monthChart(days, today));
@@ -639,6 +682,7 @@
     const status = dayStatus(habit, k);
     if (status === "na") return h("td", { class: "na" });
     if (k > today) return h("td", { class: "future" });
+    if (status === "paused") return h("td", { class: "paused", "aria-label": `${habit.name}, ${fmt(k, { day: "numeric", month: "short" })}: paused` }, pauseMark());
     const ticks = dayTicks(habit, k);
     let content = null;
     if (ticks.length) {
@@ -654,6 +698,10 @@
     const attrs = (cls) => ({ class: "week " + cls, rowspan: span });
     if (addDays(ws, 6) < habit.created) return h("td", attrs("na"));
     if (ws > today) return h("td", attrs("future"));
+    if (weekPaused(habit, ws)) {
+      return h("td", Object.assign(attrs("paused"), { "aria-label": `${habit.name}, week of ${fmt(ws, { day: "numeric", month: "short" })}: paused` }),
+        h("div", { class: "weekfill pausebox" }, pauseMark()));
+    }
     const ticks = weekTicks(habit, ws);
     return h("td", Object.assign(attrs(""), { "aria-label": `${habit.name}, week of ${fmt(ws, { day: "numeric", month: "short" })}: ${ticks.length} of ${habit.n}` }),
       h("div", { class: "weekfill" }, fillBar(ticks, habit.n)));
@@ -779,6 +827,7 @@
     const items = [], skipIds = [];
     let pending = 0;
     for (const goal of state.goals) for (const habit of goal.habits) {
+      if (isPaused(habit, today)) continue; // paused: nothing due, no reminders
       const marks = marksOf(today, habit);
       const done = habit.freq === "day"
         ? Array.from({ length: habit.n }, (_, i) => marks[i]).every(Boolean)
